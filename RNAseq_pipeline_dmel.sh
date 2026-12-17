@@ -1,15 +1,8 @@
 #unzip data
-#unzip in folders (e.g., AVITI)
 for i in $(find -name "*.gz"); do echo $i; mv $i .; done
 for i in $(ls *.gz); do echo $i; /scratch/cgsb/gainetdinov/pipelines/ms_slurm_8G_4h.sbatch  "gzip -d $i"; done
 
-
-#monitor jobs
-squeue -u ig2486 | sort
-wc -l *.err; wc -l *.out
-rm *.err *.out *.bsub
-
-#reformat UMIs
+#reformat UMIs (for Dcr_het and Dcr2_mut only)
 module load anaconda2/2019.10
 for i in `ls *_R1.fastq`; do /scratch/cgsb/gainetdinov/pipelines/ms_slurm_8G_4h.sbatch "python2 /scratch/cgsb/gainetdinov/pipelines/reformat_umi_fastq.py -q 10 -l $i -r ${i/_R1/_R2} -L $i.reformated  -R ${i/_R1/_R2}.reformated 2> $i.umi" ; done
 #stats after reformatting
@@ -21,22 +14,12 @@ for i in $(ls *_R1.fastq.reformated); do /scratch/cgsb/gainetdinov/pipelines/ms_
 #stats after trimming
 awk 'BEGIN{FS="\ "}($0~/Total\ read\ pairs\ processed/){total=$NF}($0~/Pairs\ written/){print FILENAME"\t"total"\t"$(NF-1)}' *.txt > trmd.xls
 
-
-#conform aviti to nextseq2000 by trimming reads to 106nt + 106nt and taking every second read
-#for i in `find . -maxdepth 1 -name "*.reformated"`; do /scratch/cgsb/gainetdinov/pipelines/ms_slurm_8G_4h.sbatch " awk 'BEGIN{FS=OFS=\"\\t\"}(FNR%8==1){print;getline;print substr(\$1,1,106);getline;print; getline;print substr(\$1,1,106)}' $i > $i.trmd"; done
-
-
-#filter out rRNA reads
+#remove rRNA using dmel and dsim rRNA from Silva database
 module load bowtie2/2.4.4
-for file in $(ls *_R1.rfmtd.trmd.fq.gz); do /scratch/cgsb/gainetdinov/pipelines/ms_slurm_8G_4h.sbatch "bowtie2 -x /scratch/cgsb/gainetdinov/pipelines/dm6/dm6_rRNA -1 $file -2 ${file/_R1.rfmtd.trmd.fq.gz/_R2.rfmtd.trmd.fq.gz} --very-fast -k 1 --no-mixed --no-discordant --un-conc-gz ${file/_R1.rfmtd.trmd.fq.gz/}.x_rRNA.fq.gz -S /dev/null 2> $file.x_rRNA.log"; done
-
-
+for file in $(ls *_R1.rfmtd.trmd.fq.gz); do /scratch/cgsb/gainetdinov/pipelines/ms_slurm_8G_4h.sbatch "bowtie2 -x /scratch/cgsb/gainetdinov/pipelines/rRNA/dsim_dmel_rRNA -1 $file -2 ${file/_R1.rfmtd.trmd.fq.gz/_R2.rfmtd.trmd.fq.gz} --very-fast -k 1 --no-mixed --no-discordant --un-conc-gz ${file/_R1.rfmtd.trmd.fq.gz/}.x_rRNA.fq.gz -S /dev/null 2> $file.x_rRNA.log"; done
 
 #align with STAR
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 #dm6 encode parameters (with multimappers) on annotation with bookends
-module swap intel/19.1.2 intel/2023.1.0
 module load star/intel/2.7.11a
 for file in $(find . -maxdepth 1 -name "*.x_rRNA.fq.1.gz"); do /scratch/cgsb/gainetdinov/pipelines/ms_slurm_8G_24h.sbatch "STAR \
 --runMode alignReads \
@@ -61,15 +44,14 @@ for file in $(find . -maxdepth 1 -name "*.x_rRNA.fq.1.gz"); do /scratch/cgsb/gai
 --outSJfilterReads Unique \
 --chimSegmentMin 0 2>&1 1> $file.STARlog.txt"; done
 
-
-#stats after alignment
-awk '($0~/Number of input reads/){input_reads=$NF}($0~/Uniquely mapped reads number/){uniq_reads=$NF}($0~/Number of reads mapped to too many loci/){multi_reads=$NF;print FILENAME"\t"input_reads"\t"uniq_reads"\t"multi_reads"\t"input_reads-uniq_reads-multi_reads}' *.Log.final.out > STAR.stats.xls
-
-
-#Keep only concordantly aligned, remove duplicates and convert sam to sorted.bam
+#for Dcr_het and Dcr2_mut only: Keep only concordantly aligned, remove duplicates and convert sam to sorted.bam
 module swap intel/2023.1.0 intel/19.1.2
 module load samtools/intel/1.14
 for file in $(find . -name "*.x_rRNA.fq.1.gz.allmappers.Aligned.out.sam"); do /scratch/cgsb/gainetdinov/pipelines/ms_slurm_128G_4h.sbatch "samtools view -@ 8 -h -f0x2 $file | awk 'BEGIN{FS=OFS=\"\\t\"}{if(substr(\$1,1,1)==\"@\"){print}else{umi=substr(\$1,index(\$1,\"_\")+1);if(dup[\$3\":\"\$4\":\"\$6\":\"\$9\":\"umi]==\"\"){dup[\$3\":\"\$4\":\"\$6\":\"\$9\":\"umi]=1;print;getline;print}else{getline}}}' | samtools view -@ 8 -f0x2 -b - | samtools sort -@ 8 - -T $file.tmp -o ${file/.Aligned.out.sam/}.sorted.bam; samtools index ${file/.Aligned.out.sam/}.sorted.bam"; done
+
+#for Ago2_het and Ago2_mut only: Convert sam to sorted.bam
+module load samtools/intel/1.14
+for file in $(find . -maxdepth 1 -name "*.Aligned.out.sam"); do /scratch/cgsb/gainetdinov/pipelines/ms_slurm_64G_4h.sbatch "samtools view -@ 8 -b -f0x2 $file | samtools sort -@ 8 - -T $file.tmp -o ${file/.Aligned.out.sam/}.sorted.bam; samtools index ${file/.Aligned.out.sam/}.sorted.bam"; done
 
 #make bedgraphs (normalized coverage for uniquely mapping reads)
 module load bedtools/intel/2.29.2
@@ -78,14 +60,13 @@ for i in $(find . -name "*.x_rRNA.fq.1.gz.allmappers.sorted.bam"); do /scratch/c
 #convert bedgraphs to bigWigs
 for i in $(find . -maxdepth 1 -name "*.bedgraph" ); do /scratch/cgsb/gainetdinov/pipelines/ms_slurm_8G_4h.sbatch "awk '(\$4>0)' $i > $i.plus; awk '(\$4<0)' $i > $i.minus; /scratch/cgsb/gainetdinov/pipelines/bedGraphToBigWig $i.plus /scratch/cgsb/gainetdinov/pipelines/dm6/dm6.46.59.genome $i.plus.bigWig; /scratch/cgsb/gainetdinov/pipelines/bedGraphToBigWig $i.minus /scratch/cgsb/gainetdinov/pipelines/dm6/dm6.46.59.genome $i.minus.bigWig; rm $i.plus $i.minus"; done
 
-#STRINGTIE quantify
+#STRINGTIE
 module load stringtie/2.1.6
 for i in $(find . -maxdepth 1 -name "*.x_rRNA.fq.1.gz.allmappers.sorted.bam"); do /scratch/cgsb/gainetdinov/pipelines/ms_slurm_64G_4h.sbatch "stringtie $i --rf -b $i.ctab_dm6be -p 8 -G /scratch/ig2486/lai/genomes/dmel/dm6.46.59_n_bookend.gtf -A $i.gene_abund.tab_dm6be -e"; done
 gawk 'BEGIN{FS=OFS="\t"}(FNR>1){name=substr(FILENAME,1,index(FILENAME,"x_rRNA")-1); a[$1"_"$2][name]=$9; a["reference"][name]=10}END{printf "name";for (i in a["reference"]){printf "\t"i};printf("\n");for (r in a){printf r; for (f in a["reference"]){if ((a[r][f]=="0")||(a[r][f]=="")){printf "\t0.1"}else{printf "\t"a[r][f]}};printf ("\n")}}' *.gene_abund.tab_dm6be  | awk '($1!="reference")' > alldm6be_genes.stringtie.xls
 
-
-#DESeq2: HTSeq quantify
+#DESeq2: HTSeq
 module load htseq/0.13.5
 for i in $(find . -maxdepth 1 -name "*.x_rRNA.fq.1.gz.allmappers.sorted.bam"); do i=${i:2};  /scratch/cgsb/gainetdinov/pipelines/ms_slurm_8G_24h.sbatch "htseq-count -f bam -r pos -s reverse -t exon -i gene_id -m union $i /scratch/ig2486/lai/genomes/dmel/dm6.46.59_n_bookend.gtf > $i.sortedbynameGENE.htseq"; done
-
+#add gene names
 awk 'BEGIN{FS=OFS="\t"}(FNR==NR){names[$1]=$2}(FNR<NR)&&($1!~/__/){if(names[$1]!="."){$1=$1"_"names[$1]}; print > FILENAME".names"}(FNR<NR)&&($1~/__/){print > FILENAME".names"}' /scratch/ig2486/lai/genomes/dmel/dm6.46.59_n_bookend.gtf.gtn *.htseq
